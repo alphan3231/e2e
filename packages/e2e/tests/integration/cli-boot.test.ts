@@ -59,3 +59,18 @@ it.each([['--version'], ['--help'], ['list', '--help']])('boots %j without the r
   expect(stdout).not.toBe('');
   expect(stderr).toBe('');
 });
+
+it.each([['--version'], ['-v']])('prints the version for %j without loading the CLI module', async (flag) => {
+  const hook = [
+    "import { registerHooks } from 'node:module';",
+    'registerHooks({',
+    '  load(url, context, next) {',
+    "    if (url.endsWith('/dist/cli/index.js')) throw new Error('CLI module loaded for the version');",
+    '    return next(url, context);',
+    '  },',
+    '});',
+  ].join('\n');
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, CLI, flag]);
+  expect(stdout).toBe(`${VERSION}\n`);
+  expect(stderr).toBe('');
+});

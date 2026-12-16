@@ -26,8 +26,19 @@ if (unsupported !== undefined) {
   process.exit(2);
 }
 
-const { main } = await import('./index.ts');
-await main(process.argv);
-const { exitAfterGrace, exitIfStopped } = await import('./run-output.ts');
-await exitIfStopped();
-exitAfterGrace();
+/** Whether `args` are `--version` or `-v` alone, which needs only the package version. */
+function wantsVersionOnly(args: readonly string[]): boolean {
+  return args.length === 1 && (args[0] === '--version' || args[0] === '-v');
+}
+
+// Printing the version needs neither the CLI module nor its command registry,
+// telemetry, or update check, so a script that checks it skips loading them.
+if (wantsVersionOnly(process.argv.slice(2))) {
+  process.stdout.write(`${packageVersion(import.meta.url, '../../package.json', '0.0.0')}\n`);
+} else {
+  const { main } = await import('./index.ts');
+  await main(process.argv);
+  const { exitAfterGrace, exitIfStopped } = await import('./run-output.ts');
+  await exitIfStopped();
+  exitAfterGrace();
+}
