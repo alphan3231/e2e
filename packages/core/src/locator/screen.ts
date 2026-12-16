@@ -3,7 +3,7 @@
 import nodePath from 'node:path';
 import { describeValue } from '../config/validate.ts';
 import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
-import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
+import type { LocatorAction, LocatorExpression, NodeRef, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
 import { TestError, withHint } from '../internal/errors.ts';
@@ -363,7 +363,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   // `proceed` reads the target again once the container is known, right
   // before the swipe: the screen can change while the swipe waits for it.
   // Answers whether the swipe was sent.
-  const swipeStep = async (deadline: Deadline, continuation: boolean, proceed: () => Promise<boolean>): Promise<boolean> => {
+  const swipeStep = async (deadline: Deadline, continuation: boolean, proceed: (container?: SemanticNode) => Promise<boolean | NodeRef>): Promise<boolean> => {
     if (scope !== undefined) return engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline, undefined, proceed);
     const operation = engine.operationWithin(deadline);
     // The screen's container, observing the screen first when nothing has named it yet.
@@ -384,7 +384,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     let sampled = false;
     // What the last check of the target threw, so the swipe's handling passes it on as it is.
     let readFailure: unknown;
-    const visible = async (): Promise<boolean> => {
+    const readTarget = async (): Promise<SemanticNode | null> => {
       let node: SemanticNode | null;
       try {
         ({ node } = await engine.tryRead(internals.expression, reads));
@@ -393,12 +393,19 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         throw readFailure;
       }
       sampled = true;
-      return isNodeVisible(node);
+      return node;
     };
+    const visible = async (): Promise<boolean> => isNodeVisible(await readTarget());
     // Whether to swipe: the target, read again, is still not visible, with time left to swipe.
-    const stillHidden = async (): Promise<boolean> => {
-      if (await visible()) return false;
-      if (!deadline.expired()) return true;
+    const stillHidden = async (container?: SemanticNode): Promise<boolean | NodeRef> => {
+      const node = await readTarget();
+      const ref = node?.ref;
+      if (isNodeVisible(node)) return false;
+      if (!deadline.expired()) {
+        // Both reads use the same locator engine and screen. An alias of the
+        // container can mint a newer revision for the same node.
+        return ref !== undefined && ref.id === container?.ref.id ? ref : true;
+      }
       readFailure = notVisible();
       throw readFailure;
     };
@@ -409,6 +416,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
       try {
         if (!(await swipeStep(deadline, swiped, stillHidden))) return;
         swiped = true;
+        if (await visible()) return;
       } catch (cause) {
         if (cause === readFailure) throw cause;
         // A swipe cut by the scroll's deadline is the scroll timing out. The

@@ -828,14 +828,16 @@ export class LocatorEngine {
    * itself, never of the locate before it; `undefined` leaves it to the usual
    * translation. `proceed`, when given, runs once the node is resolved, right
    * before the action is sent: when it answers false nothing is sent, nothing
-   * is recorded, and this answers false. Its own failure is thrown as it is.
+   * is recorded, and this answers false. If the read superseded the same
+   * node, it can supply the newer ref without changing the resolved scope.
+   * Its own failure is thrown as it is.
    */
   async performUntil(
     expression: LocatorExpression,
     action: LocatorAction | ActionBuilder,
     deadline: Deadline,
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
-    proceed?: () => Promise<boolean>,
+    proceed?: (node: SemanticNode) => Promise<boolean | NodeRef>,
   ): Promise<boolean> {
     if (typeof action !== 'function') this.checkAction(action);
     const startedAt = timestamp();
@@ -844,11 +846,12 @@ export class LocatorEngine {
     const reads = this.reads(deadline);
     for (;;) {
       const { node, waitedMs } = await this.resolveCounted(expression, reads);
-      const { ref } = node;
+      const gate = proceed === undefined ? true : await proceed(node);
+      if (gate === false) return false;
+      const ref = gate !== true && gate.id === node.ref.id ? gate : node.ref;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
         this.recordAction({ node, kind: resolved.kind, startedAt, startedMs, waitedMs, stale, status, code });
-      if (proceed !== undefined && !(await proceed())) return false;
       if (deadline.expired()) {
         const failure = this.lateAction(resolved.kind, describeExpression(expression));
         record(this.signal.aborted ? 'cancelled' : 'failed', failure.code);

@@ -48,17 +48,24 @@ interface ScrollScript {
   readonly hang?: boolean | number;
   /** The action timeout of the locator engine; default 1000 ms. */
   readonly actionTimeout?: number;
+  /** Time taken by each locator lookup, when configured. */
+  readonly locateMs?: number;
 }
 
 /** A screen over a fake engine that pages through `screens` one swipe at a time and logs every swipe. */
 async function scrollScreen(script: ScrollScript) {
   const swipes: Swipe[] = [];
+  let locateCount = 0;
   const current = (): readonly SemanticNode[] =>
     script.screens[Math.min(swipes.length, script.screens.length - 1)] ?? [];
   const { screen, steps } = await screenOver({
     // The root stays one node whatever is on screen, since a viewport swipe is addressed to it.
     observe: () => ({ root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT }),
-    locate: (expression) => resolveExpression(expression, current()),
+    locate: async (expression) => {
+      locateCount += 1;
+      if (script.locateMs !== undefined) await sleep(script.locateMs);
+      return resolveExpression(expression, current());
+    },
     ...(script.swipeable === false
       ? {}
       : {
@@ -77,7 +84,7 @@ async function scrollScreen(script: ScrollScript) {
         }),
     timeoutMs: script.actionTimeout ?? 1_000,
   });
-  return { screen, steps, swipes };
+  return { screen, steps, swipes, get locateCount() { return locateCount; } };
 }
 
 beforeEach(() => {
@@ -97,6 +104,24 @@ describe('screen.scrollUntilVisible', () => {
       { ref: 'feed', direction: 'down', momentum: 'slow' },
       { ref: 'feed', direction: 'down', momentum: 'slow' },
     ]);
+  });
+
+  it('checks the target after swiping even if the old container no longer matches', async () => {
+    const { screen, swipes } = await scrollScreen({
+      screens: [[feed()], [{ ...feed(TARGET), name: 'Updated feed' }]],
+    });
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { timeout: 500 });
+    expect(swipes.map(({ ref }) => ref)).toEqual(['feed']);
+  });
+
+  it('can still swipe when both locators resolve the same node', async () => {
+    const visibleFeed = { ...feed(), text: 'Feed' };
+    const hiddenFeed = { ...visibleFeed, states: { hidden: true } };
+    const script = await scrollScreen({ screens: [[hiddenFeed], [visibleFeed]], locateMs: 1 });
+    const container = script.screen.getByText('Feed');
+    await container.scrollUntilVisible(container, { timeout: 500 });
+    expect(script.swipes.map(({ ref }) => ref)).toEqual(['feed']);
+    expect(script.locateCount).toBe(4);
   });
 
   it('takes a direction and a momentum for the stride of each step, on the screen and on a locator', async () => {
