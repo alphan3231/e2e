@@ -249,6 +249,53 @@ describe('screen.scrollUntilVisible', () => {
   });
 });
 
+describe('a screen that changes while a swipe waits for its container', () => {
+  /**
+   * A screen showing `before` until `changeAtMs`, then `after`; every swipe
+   * scrolls it to `scrolled`, which no longer shows the target. Each observe
+   * takes `observeMs`.
+   */
+  async function changingScreen(options: {
+    readonly before: readonly SemanticNode[];
+    readonly after: readonly SemanticNode[];
+    readonly changeAtMs: number;
+    readonly observeMs?: number;
+  }) {
+    const swipes: string[] = [];
+    const startedMs = Date.now();
+    const current = (): readonly SemanticNode[] => {
+      if (swipes.length > 0) return [feed()];
+      return Date.now() - startedMs >= options.changeAtMs ? options.after : options.before;
+    };
+    const { screen } = await screenOver({
+      observe: async () => {
+        await sleep(options.observeMs ?? 0);
+        return { root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT };
+      },
+      locate: (expression) => resolveExpression(expression, current()),
+      actions: ['swipe'],
+      perform: async (ref) => {
+        await sleep(SWIPE_MS);
+        swipes.push(ref.id);
+      },
+      timeoutMs: 1_000,
+    });
+    return { screen, swipes };
+  }
+
+  it('on a locator, reads the target again once the container shows up, and does not swipe a target now in view', async () => {
+    const { screen, swipes } = await changingScreen({ before: [], after: [feed(TARGET)], changeAtMs: 300 });
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { timeout: 2_000 });
+    expect(swipes).toEqual([]);
+  });
+
+  it('on the screen, reads the target again once the screen is observed, and does not swipe a target now in view', async () => {
+    const { screen, swipes } = await changingScreen({ before: [], after: [TARGET], changeAtMs: 200, observeMs: 300 });
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 2_000 });
+    expect(swipes).toEqual([]);
+  });
+});
+
 describe("a locator made by another target's screen", () => {
   const FOREIGN = "the one given belongs to another screen, another target, or another engine session";
   const targets = async () => ({

@@ -826,14 +826,17 @@ export class LocatorEngine {
    * `perform` within a deadline a caller shares across steps, such as the
    * swipes of one scroll. `performFailure` reads a failure of the perform
    * itself, never of the locate before it; `undefined` leaves it to the usual
-   * translation.
+   * translation. `proceed`, when given, runs once the node is resolved, right
+   * before the action is sent: when it answers false nothing is sent, nothing
+   * is recorded, and this answers false. Its own failure is thrown as it is.
    */
   async performUntil(
     expression: LocatorExpression,
     action: LocatorAction | ActionBuilder,
     deadline: Deadline,
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
-  ): Promise<void> {
+    proceed?: () => Promise<boolean>,
+  ): Promise<boolean> {
     if (typeof action !== 'function') this.checkAction(action);
     const startedAt = timestamp();
     const startedMs = Date.now();
@@ -845,6 +848,7 @@ export class LocatorEngine {
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
         this.recordAction({ node, kind: resolved.kind, startedAt, startedMs, waitedMs, stale, status, code });
+      if (proceed !== undefined && !(await proceed())) return false;
       if (deadline.expired()) {
         const failure = this.lateAction(resolved.kind, describeExpression(expression));
         record(this.signal.aborted ? 'cancelled' : 'failed', failure.code);
@@ -867,7 +871,7 @@ export class LocatorEngine {
         throw failure;
       }
       record('passed');
-      return;
+      return true;
     }
   }
 

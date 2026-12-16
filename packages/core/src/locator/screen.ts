@@ -360,10 +360,18 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   // On `screen` the viewport scrolls; on a locator the node itself does, so
   // a scroll container pages without the pointer having to hover it first.
   // Every swipe is bounded by the scroll's own deadline, not the action timeout.
-  const swipeStep = (deadline: Deadline, continuation: boolean) =>
-    scope === undefined
-      ? engine.session.swipe(direction, momentum, engine.operationWithin(deadline), continuation)
-      : engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline);
+  // `proceed` reads the target again once the container is known, right
+  // before the swipe: the screen can change while the swipe waits for it.
+  // Answers whether the swipe was sent.
+  const swipeStep = async (deadline: Deadline, continuation: boolean, proceed: () => Promise<boolean>): Promise<boolean> => {
+    if (scope !== undefined) return engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline, undefined, proceed);
+    const operation = engine.operationWithin(deadline);
+    // The screen's container, observing the screen first when nothing has named it yet.
+    await engine.session.rootRef(operation);
+    if (!(await proceed())) return false;
+    await engine.session.swipe(direction, momentum, engine.operationWithin(deadline), continuation);
+    return true;
+  };
   const label = describeExpression(internals.expression);
   await context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
     const deadline = engine.deadline(options?.timeout ?? 30_000);
@@ -373,21 +381,36 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         ...(cause === undefined ? {} : { cause }),
       });
     const reads = engine.reads(deadline);
-    let swiped = false;
-    for (;;) {
+    let sampled = false;
+    // What the last check of the target threw, so the swipe's handling passes it on as it is.
+    let readFailure: unknown;
+    const visible = async (): Promise<boolean> => {
       let node: SemanticNode | null;
       try {
         ({ node } = await engine.tryRead(internals.expression, reads));
       } catch (cause) {
-        if (swiped && reads.cutOff(cause)) throw notVisible(cause);
-        throw cause;
+        readFailure = sampled && reads.cutOff(cause) ? notVisible(cause) : cause;
+        throw readFailure;
       }
-      if (isNodeVisible(node)) return;
+      sampled = true;
+      return isNodeVisible(node);
+    };
+    // Whether to swipe: the target, read again, is still not visible, with time left to swipe.
+    const stillHidden = async (): Promise<boolean> => {
+      if (await visible()) return false;
+      if (!deadline.expired()) return true;
+      readFailure = notVisible();
+      throw readFailure;
+    };
+    if (await visible()) return;
+    let swiped = false;
+    for (;;) {
       if (deadline.expired()) throw notVisible();
       try {
-        await swipeStep(deadline, swiped);
+        if (!(await swipeStep(deadline, swiped, stillHidden))) return;
         swiped = true;
       } catch (cause) {
+        if (cause === readFailure) throw cause;
         // A swipe cut by the scroll's deadline is the scroll timing out. The
         // engine's timer can wake a millisecond before this clock reads the
         // deadline, so a swipe that ran out of its budget within a poll
