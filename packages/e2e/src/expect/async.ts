@@ -190,13 +190,14 @@ class AsyncExpectationImpl implements AsyncExpectation {
         throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} requires a target that exposes DOM classes`);
       }
       const deadline = engine.deadline(timeout ?? engine.assertionTimeout);
-      let lastSample: Sample = { count: 0, node: null, nodes: [] };
+      // Undefined until a read answers: a first read that never does leaves nothing to judge.
+      let lastSample: Sample | undefined;
       const samples = new SampleHistory('expect', (text) => engine.redact(text));
       await samples.record(engine, () =>
         engine.session.verify(engine.operationWithin(deadline), ({ signal }) =>
           pollReads({
             deadline,
-            reads: engine.reads(deadline),
+            reads: engine.assertionReads(deadline),
             signal,
             negated: this.negated,
             evaluate: async (reads) => {
@@ -213,6 +214,17 @@ class AsyncExpectationImpl implements AsyncExpectation {
             },
             onTimeout: async (cause) => {
               const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
+              if (lastSample === undefined) {
+                const observed = 'nothing: the screen could not be read before the timeout';
+                return new TestError(
+                  'ASSERTION_FAILED',
+                  [withMessage(this.message, `${api} failed`), `locator: ${this.label}`, `expected: ${expected}`, `observed: ${observed}`].join('\n'),
+                  {
+                    details: { locator: this.label, expected, observed },
+                    ...(cause === undefined ? {} : { cause }),
+                  },
+                );
+              }
               const observed = observedOf(spec, lastSample);
               // With nothing matched, the element may be on a screen the app opened since: `screen` stays on the first.
               const hint = lastSample.count === 0 ? await engine.missHint() : '';

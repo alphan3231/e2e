@@ -1089,6 +1089,7 @@ teardown, the last error is included in the timeout message.
 | --- | --- |
 | Default timeout | [`config.expect.timeout`](/reference/config#expect-timeout) |
 | Override | `{ timeout }` in milliseconds, on every locator and browser matcher |
+| Slow reads | A locator matcher's read still running at the timeout finishes and is judged: the first can run past it by the timeout again, a later one by the slowest read so far. A first read that cannot finish fails with `observed: nothing: the screen could not be read before the timeout` |
 | Unknown option | `INVALID_ARGUMENT`; see [Option validation](#option-validation) |
 | Failure code | `ASSERTION_FAILED`, exit code 1 |
 

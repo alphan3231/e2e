@@ -237,6 +237,15 @@ export class LocatorEngine {
   }
 
   /**
+   * The reads of one assertion on `deadline`: as `reads`, and the first may
+   * also run past it, by as long as the assertion's own timeout, so a screen
+   * slow to read once, as after a launch, is still judged.
+   */
+  assertionReads(deadline: StepDeadline): ReadWindow {
+    return new ReadWindow(deadline, this.options.budget.deadline, deadline.endsAt - deadline.startedAt);
+  }
+
+  /**
    * Deadline for one action-family operation on a call's own `timeout`,
    * capped by the running phase's deadline. 0 sets no deadline of its own,
    * so the phase's alone bounds it.

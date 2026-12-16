@@ -145,24 +145,30 @@ export function pollDelay(elapsedMs: number): number {
  * The reads of one wait. Each engine read runs until the wait's deadline
  * plus the longest read the wait has finished, capped by `cap` (the running
  * phase's deadline), so a slow last read still finishes. Reads past the
- * deadline share that extra time instead of each getting it again. Without
- * a cap, reads end at the deadline.
+ * deadline share that extra time instead of each getting it again. Until a
+ * read finishes, the extra time is `firstReadPastMs`, so a wait can give a
+ * slow first read room too; 0 by default. Without a cap, reads end at the
+ * deadline.
  */
 export class ReadWindow {
   readonly deadline: Deadline;
   private readonly cap: Deadline;
+  private readonly firstReadPastMs: number;
+  private finished = false;
   private slowestMs = 0;
   private lastStartedWithMs = Number.POSITIVE_INFINITY;
 
-  constructor(deadline: Deadline, cap: Deadline = deadline) {
+  constructor(deadline: Deadline, cap: Deadline = deadline, firstReadPastMs = 0) {
     this.deadline = deadline;
     this.cap = cap;
+    this.firstReadPastMs = firstReadPastMs;
   }
 
   /** The budget for an engine read starting now, never under 1 ms. */
   timeoutMs(): number {
     const now = Date.now();
-    return Math.max(1, Math.min(this.cap.remaining(now), this.deadline.endsAt + this.slowestMs - now));
+    const pastMs = this.finished ? this.slowestMs : this.firstReadPastMs;
+    return Math.max(1, Math.min(this.cap.remaining(now), this.deadline.endsAt + pastMs - now));
   }
 
   /** Marks a read starting now: the one `cutOff` judges until the next starts. */
@@ -176,7 +182,18 @@ export class ReadWindow {
     this.starting(startedAt);
     const value = await call(this.timeoutMs());
     this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
+    this.finished = true;
     return value;
+  }
+
+  /**
+   * Whether `cause` is the first read running out of the time this window
+   * gave it past the deadline: an operation timeout, at or past the
+   * deadline, before any read finished, in a window that gives a first
+   * read such time. The screen could not be read at all.
+   */
+  firstReadRanOut(cause: unknown): boolean {
+    return !this.finished && this.firstReadPastMs > 0 && this.deadline.expired() && isOperationTimeout(cause);
   }
 
   /**
@@ -209,7 +226,7 @@ export interface PollConditionOptions {
    * waiting, negated or not.
    */
   evaluate(): Promise<boolean | undefined>;
-  /** Builds the poll's failure; `cause` is the read the deadline cut off, when one did. */
+  /** Builds the poll's failure; `cause` is the read the deadline cut off, or the first read that ran out, when one did. */
   onTimeout(cause?: unknown): Error | Promise<Error>;
 }
 
@@ -240,7 +257,10 @@ export function pollCondition(options: PollConditionOptions): Promise<void> {
  * `pollCondition` with its reads run through `options.reads`: a window with a
  * cap lets the last read run past the deadline by the longest read the poll
  * has finished, and a read cut off (see `ReadWindow.cutOff`) is one that
- * started with under one poll tick, or that longest read, left.
+ * started with under one poll tick, or that longest read, left. A first read
+ * that runs out of the time its window gave it past the deadline
+ * (`ReadWindow.firstReadRanOut`) ends the poll with the caller's error too,
+ * before anything was read.
  */
 export async function pollReads(options: PollReadsOptions): Promise<void> {
   const { deadline, negated, reads } = options;
@@ -253,6 +273,7 @@ export async function pollReads(options: PollReadsOptions): Promise<void> {
       value = await options.evaluate(reads);
       sampled = true;
     } catch (cause) {
+      if (!sampled && reads.firstReadRanOut(cause)) throw await options.onTimeout(cause);
       if (!sampled || !(reads.cutOff(cause) || budgetRanOut(options.signal))) throw cause;
       throw await options.onTimeout(cause);
     }

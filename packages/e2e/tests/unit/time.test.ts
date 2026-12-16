@@ -423,6 +423,19 @@ describe('pollCondition', () => {
     expect(reads.timeoutMs()).toBe(1);
   });
 
+  it('gives a first read its own time past the deadline until a read finishes, then the longest read', async () => {
+    vi.useFakeTimers();
+    const deadline = new Deadline(1_000);
+    const reads = new ReadWindow(deadline, new Deadline(10_000), 2_000);
+    expect(reads.timeoutMs()).toBe(3_000);
+    const first = reads.read(() => sleep(1_500));
+    await vi.advanceTimersByTimeAsync(1_500);
+    await first;
+    // 500 ms past the deadline, with the 1.5 s read as the allowance.
+    expect(reads.timeoutMs()).toBe(1_000);
+    expect(new ReadWindow(new Deadline(1_000), new Deadline(10_000)).timeoutMs()).toBe(1_000);
+  });
+
   it('judges a cut-off read by when that read started, not when its sample did', async () => {
     vi.useFakeTimers();
     const deadline = new Deadline(1_000);
