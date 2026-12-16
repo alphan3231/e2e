@@ -366,9 +366,15 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   const swipeStep = async (deadline: Deadline, continuation: boolean, proceed: (container?: SemanticNode) => Promise<boolean | NodeRef>): Promise<boolean> => {
     if (scope !== undefined) return engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline, undefined, proceed);
     const operation = engine.operationWithin(deadline);
+    // Without swipe support the session refuses here, before anything observes the screen.
+    if (!engine.supports('swipe')) {
+      await engine.session.swipe(direction, momentum, operation, continuation);
+      return true;
+    }
     // The screen's container, observing the screen first when nothing has named it yet.
     await engine.session.rootRef(operation);
-    if (!(await proceed())) return false;
+    // A further swipe follows the check right after the last one, so it reads the target once.
+    if (!continuation && !(await proceed())) return false;
     await engine.session.swipe(direction, momentum, engine.operationWithin(deadline), continuation);
     return true;
   };

@@ -56,11 +56,15 @@ interface ScrollScript {
 async function scrollScreen(script: ScrollScript) {
   const swipes: Swipe[] = [];
   let locateCount = 0;
+  let observeCount = 0;
   const current = (): readonly SemanticNode[] =>
     script.screens[Math.min(swipes.length, script.screens.length - 1)] ?? [];
   const { screen, steps } = await screenOver({
     // The root stays one node whatever is on screen, since a viewport swipe is addressed to it.
-    observe: () => ({ root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT }),
+    observe: () => {
+      observeCount += 1;
+      return { root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT };
+    },
     locate: async (expression) => {
       locateCount += 1;
       if (script.locateMs !== undefined) await sleep(script.locateMs);
@@ -84,7 +88,13 @@ async function scrollScreen(script: ScrollScript) {
         }),
     timeoutMs: script.actionTimeout ?? 1_000,
   });
-  return { screen, steps, swipes, get locateCount() { return locateCount; } };
+  return {
+    screen,
+    steps,
+    swipes,
+    get locateCount() { return locateCount; },
+    get observeCount() { return observeCount; },
+  };
 }
 
 beforeEach(() => {
@@ -271,6 +281,24 @@ describe('screen.scrollUntilVisible', () => {
     await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
     });
+  });
+
+  it('refuses a viewport scroll on an engine without swipes before observing the screen', async () => {
+    const absent = await scrollScreen({ screens: [[]], swipeable: false });
+    const before = absent.observeCount;
+    await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(absent.observeCount).toBe(before);
+    expect(absent.locateCount).toBe(1);
+  });
+
+  it('reads the target once between viewport swipes', async () => {
+    const script = await scrollScreen({ screens: [[], [], [TARGET]] });
+    await script.screen.scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
+    expect(script.swipes).toHaveLength(2);
+    // The first check, one more before the first swipe, then one after each swipe.
+    expect(script.locateCount).toBe(4);
   });
 });
 

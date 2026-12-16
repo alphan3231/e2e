@@ -733,10 +733,6 @@ await feed.scrollUntilVisible(feed.getByText('Design review'));
 - It stops at the first match that is not hidden. On a device, a node under
   the soft keyboard is hidden, so the scroll goes on
   ([Mobile visibility](/reference/mobile#visibility)).
-- Before each swipe it waits for the node or screen to swipe, then reads the
-  target again, so a target that came into view meanwhile is not swiped away.
-- After a successful swipe, it checks the target before waiting for the
-  scroll container again.
 
 | Throws | When |
 | --- | --- |
