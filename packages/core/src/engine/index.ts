@@ -40,7 +40,7 @@ export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type 
 export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
 export { customLocator, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, ScreenshotScale, Secret, WindowScreen } from '../types.ts';
 import type {
   EngineCall,
   KeyModifier,
@@ -67,7 +67,6 @@ export type {
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
-  Momentum,
   NodeRef,
   ObservationPixels,
   ParsedKey,
@@ -79,6 +78,7 @@ export type {
   SelectOption,
   SemanticNode,
   SemanticQuery,
+  SwipeAction,
   TextPattern,
   ViewportIntersection,
   ViewportPoint,
@@ -92,10 +92,11 @@ export {
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
   POINTER_ACTION_KINDS,
+  SCROLL_STEP,
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenQueries, ScreenScope, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenQueries, ScreenScope, ScreenshotScale, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
@@ -689,6 +690,15 @@ export interface EngineObserveOptions {
    * cannot capture beyond the viewport.
    */
   readonly fullPage?: boolean;
+  /**
+   * With `pixels`, the preferred pixel density to capture at: `'css'` (default)
+   * for one image pixel per logical pixel, or `'device'` for native device
+   * pixels. Engines that always capture at native density (such as mobile or
+   * desktop) may ignore this preference and report the actual ratio via
+   * `ObservationPixels.scale` or `ObservationPixels.logicalWidth`; the harness
+   * still normalizes `toHaveScreenshot` to CSS pixels when `'css'` is requested.
+   */
+  readonly scale?: ScreenshotScale;
 }
 
 /**
@@ -996,7 +1006,8 @@ export interface EngineStepOptions<Args extends unknown[]> {
    * of the arguments returning one of those (undefined: the action timeout),
    * such as `(url, options) => options?.timeout ?? 'navigation'`. A step whose
    * arguments ask for time on top of the action (a paced `keyboard.type`)
-   * returns `'test'` for them.
+   * returns `'test'` for them. `'test'` is the time left in the test, or the
+   * action timeout in a session with no deadline, such as one from `launch()`.
    */
   readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
   /** The step verifies something; assertions do by default. */
