@@ -3,4 +3,4 @@
 '@e2e-dev/core': patch
 ---
 
-Fix `screen.scrollUntilVisible()` and `locator.scrollUntilVisible()` swiping a target away when it came into view while the swipe waited for its scroll container. The target is read again right before each swipe.
+Recheck the target in `screen.scrollUntilVisible()` and `locator.scrollUntilVisible()` after resolving the scroll container. If the target is already visible at that check, skip the swipe.
