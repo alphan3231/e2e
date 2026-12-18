@@ -541,6 +541,32 @@ describe('screen.scrollUntilVisible', () => {
       code: 'UNSUPPORTED_CAPABILITY',
     });
   });
+
+  it('refuses a viewport scroll on an engine without swipes before observing the screen', async () => {
+    const absent = await scrollScreen({ screens: [[]], swipeable: false });
+    const before = absent.observeCount;
+    await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(absent.observeCount).toBe(before);
+    expect(absent.locateCount).toBe(1);
+  });
+
+  it('reads the target once between viewport swipes', async () => {
+    const script = await scrollScreen({ screens: [[], [], [TARGET]] });
+    await script.screen.scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
+    expect(script.swipes).toHaveLength(2);
+    // The first check, one more before the first swipe, then one after each swipe.
+    expect(script.locateCount).toBe(4);
+  });
+
+  it('fails once as LOCATOR_NOT_FOUND when the timeout ends during the check before a swipe', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[]], locateMs: 60 });
+    const failure = await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 100 }).catch((cause: unknown) => cause);
+    expect(swipes).toEqual([]);
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(failure).not.toMatchObject({ cause: expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' }) });
+  });
 });
 
 describe('screen.swipe and locator.swipe', () => {
@@ -570,23 +596,6 @@ describe('screen.swipe and locator.swipe', () => {
       code: 'INVALID_ARGUMENT',
     });
     expect(swipes).toEqual([]);
-  });
-  it('refuses a viewport scroll on an engine without swipes before observing the screen', async () => {
-    const absent = await scrollScreen({ screens: [[]], swipeable: false });
-    const before = absent.observeCount;
-    await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-    });
-    expect(absent.observeCount).toBe(before);
-    expect(absent.locateCount).toBe(1);
-  });
-
-  it('reads the target once between viewport swipes', async () => {
-    const script = await scrollScreen({ screens: [[], [], [TARGET]] });
-    await script.screen.scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
-    expect(script.swipes).toHaveLength(2);
-    // The first check, one more before the first swipe, then one after each swipe.
-    expect(script.locateCount).toBe(4);
   });
 });
 

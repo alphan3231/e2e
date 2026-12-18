@@ -748,9 +748,6 @@ await feed.scrollUntilVisible(feed.getByText('Design review'));
 - Scrolling stops at the first visible match. On a device, an element behind
   the soft keyboard counts as hidden, so scrolling continues
   ([Mobile visibility](/reference/mobile#visibility)).
-- After each swipe it checks the target before waiting for the scroll container
-  again. If resolving the container takes time, it checks once more before
-  swiping, so a target that came into view during the wait isn't swiped away.
 - After finding the target, it calls [`scrollIntoView`](#scrollintoview) when
   the engine supports it, even on the first check. On a device, that can drag a
   clipped element toward the middle of its container

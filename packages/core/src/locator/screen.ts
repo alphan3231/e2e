@@ -414,7 +414,12 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         foundWhileWaiting = node;
         return false;
       }
-      if (deadline.expired()) throw notVisible();
+      if (deadline.expired()) {
+        // Recorded so the swipe's handling passes it on as it is.
+        const failure = notVisible();
+        readFailure = { cause: failure };
+        throw failure;
+      }
       return ref !== undefined && ref.id === container?.ref.id ? ref : true;
     };
     for (;;) {
