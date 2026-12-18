@@ -826,11 +826,13 @@ export class LocatorEngine {
    * `perform` within a deadline a caller shares across steps, such as the
    * swipes of one scroll. `performFailure` reads a failure of the perform
    * itself, never of the locate before it; `undefined` leaves it to the usual
-   * translation. `proceed`, when given, runs once the node is resolved, right
-   * before the action is sent: when it answers false nothing is sent, nothing
-   * is recorded, and this answers false. If the read superseded the same
-   * node, it can supply the newer ref without changing the resolved scope.
-   * Its own failure is thrown as it is.
+   * translation. `proceed`, when given, runs right before the action is sent,
+   * but only when the resolve had to wait for the node, since the screen can
+   * have changed during that wait; a node found on the first read sends the
+   * action without it. When it answers false nothing is sent, nothing is
+   * recorded, and this answers false. If the read superseded the same node,
+   * it can supply the newer ref without changing the resolved scope. Its own
+   * failure is thrown as it is.
    */
   async performUntil(
     expression: LocatorExpression,
@@ -846,7 +848,7 @@ export class LocatorEngine {
     const reads = this.reads(deadline);
     for (;;) {
       const { node, waitedMs } = await this.resolveCounted(expression, reads);
-      const gate = proceed === undefined ? true : await proceed(node);
+      const gate = proceed === undefined || waitedMs === 0 ? true : await proceed(node);
       if (gate === false) return false;
       const ref = gate !== true && gate.id === node.ref.id ? gate : node.ref;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;

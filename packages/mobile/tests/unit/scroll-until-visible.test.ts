@@ -29,18 +29,21 @@ describe('scrollUntilVisible after submitting a mobile form', () => {
       identifier: 'row-103', label: 'Row 103', rect: { x: 20, y: 220, width: 350, height: 44 },
     };
     const submit: RawNode = {
-      ref: '@e4', index: 2, parentIndex: 0, depth: 1,
+      ref: '@e4', index: 1, parentIndex: 0, depth: 1,
       type: platform === 'android' ? 'android.widget.Button' : 'button',
       identifier: 'submit', label: 'Submit', rect: { x: 20, y: 300, width: 350, height: 44 },
     };
     let submitted = false;
     let readsAfterSubmit = 0;
     h.fake.respond('interactions.press', () => { submitted = true; });
-    h.fake.respond('capture.snapshot', () => ({
-      ...SETTINGS_SNAPSHOT,
-      // The first read still sees the form; the next read sees the list.
-      nodes: submitted && ++readsAfterSubmit > 1 ? [root, list, row] : [root, list, submit],
-    }));
+    // The form covers the list until it closes. The screen scroll reads the
+    // target, then the list is back; the list scroll also looks for its
+    // container once while the form is still up.
+    const readsUnderForm = scope === 'list' ? 2 : 1;
+    h.fake.respond('capture.snapshot', () => {
+      const closed = submitted && ++readsAfterSubmit > readsUnderForm;
+      return { ...SETTINGS_SNAPSHOT, nodes: closed ? [root, list, row] : [root, submit] };
+    });
 
     await using context = await launch(h.engine, { app: { bundleId: 'com.apple.Preferences' } });
     await context.app.open();

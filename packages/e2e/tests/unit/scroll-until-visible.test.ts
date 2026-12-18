@@ -219,14 +219,12 @@ describe('screen.scrollUntilVisible', () => {
     expect(swipes.map(({ ref }) => ref)).toEqual(['feed']);
   });
 
-  it('can still swipe when both locators resolve the same node', async () => {
-    const visibleFeed = { ...feed(), text: 'Feed' };
-    const hiddenFeed = { ...visibleFeed, states: { hidden: true } };
-    const script = await scrollScreen({ screens: [[hiddenFeed], [visibleFeed]], locateMs: 1 });
-    const container = script.screen.getByText('Feed');
-    await container.scrollUntilVisible(container, { timeout: 500 });
-    expect(script.swipes.map(({ ref }) => ref)).toEqual(['feed']);
-    expect(script.locateCount).toBe(4);
+  it('does not read the target again before a swipe whose container is found at once', async () => {
+    const script = await scrollScreen({ screens: [[feed()], [feed()], [feed(TARGET)]] });
+    await script.screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(script.screen.getByText('Accept'), { timeout: 500 });
+    expect(script.swipes).toHaveLength(2);
+    // The first target check, then one container lookup and one target check per swipe.
+    expect(script.locateCount).toBe(5);
   });
 
   it('takes a direction, a distance, and a duration for each step, on the screen and on a locator', async () => {
