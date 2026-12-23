@@ -1,4 +1,3 @@
-/** Core scrolling against the mobile engine over a scripted accessibility client. */
 import { launch } from '@e2e-dev/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RawNode } from '../../src/nodes.ts';
@@ -16,7 +15,7 @@ describe('scrollUntilVisible after submitting a mobile form', () => {
     ['android', 'list'],
     ['android', 'screen'],
   ] as const)('does not swipe on %s when the row appears before the %s swipe', async (platform, scope) => {
-    const h = harness({ platform, transition: 120 });
+    const h = harness({ platform, transition: 120, bundleId: 'com.apple.Preferences' });
     const root = SETTINGS_NODES[0]!;
     const list: RawNode = {
       ref: '@e2', index: 1, parentIndex: 0, depth: 1,
@@ -36,16 +35,13 @@ describe('scrollUntilVisible after submitting a mobile form', () => {
     let submitted = false;
     let readsAfterSubmit = 0;
     h.fake.respond('interactions.press', () => { submitted = true; });
-    // The form covers the list until it closes. The screen scroll reads the
-    // target, then the list is back; the list scroll also looks for its
-    // container once while the form is still up.
     const readsUnderForm = scope === 'list' ? 2 : 1;
     h.fake.respond('capture.snapshot', () => {
       const closed = submitted && ++readsAfterSubmit > readsUnderForm;
       return { ...SETTINGS_SNAPSHOT, nodes: closed ? [root, list, row] : [root, submit] };
     });
 
-    await using context = await launch(h.engine, { app: { bundleId: 'com.apple.Preferences' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     await screen.getByTestId('submit').tap();

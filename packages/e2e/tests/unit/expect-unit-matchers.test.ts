@@ -1,5 +1,5 @@
 import { runInNewContext } from 'node:vm';
-import { describe, expect as vexpect, it } from 'vitest';
+import { assert, describe, expect as vexpect, it } from 'vitest';
 import { z } from 'zod';
 import { publishAttempt } from '../../src/expect/attempt.ts';
 import { PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
@@ -11,13 +11,14 @@ import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 
 function thrownBy(run: () => unknown): TestError {
+  let error: unknown;
   try {
     run();
-  } catch (error) {
-    vexpect(error).toBeInstanceOf(TestError);
-    return error as TestError;
+  } catch (cause) {
+    error = cause;
   }
-  return vexpect.fail('expected the matcher to throw');
+  assert(error instanceof TestError, 'expected the matcher to throw a TestError');
+  return error;
 }
 
 function failsWith(run: () => unknown, message: string): void {
@@ -47,7 +48,6 @@ async function rejectsWith(promise: Promise<unknown>, message: string): Promise<
   vexpect(error.message).toBe(message);
 }
 
-/** Publishes an attempt whose budget `cut` aborts; `end` clears it. */
 function liveAttempt(soft = new SoftFailures()): { cut: AbortController; end: AbortController } {
   const cut = new AbortController();
   const end = new AbortController();
@@ -67,6 +67,220 @@ class PaymentError extends Error {}
 function declined(): never {
   throw new PaymentError('card declined');
 }
+
+describe('unordered collection equality', () => {
+  it('compares collection subclasses by entries except in strict equality', () => {
+    class Tags extends Set<string> {}
+    class Inventory extends Map<string, number> {}
+    for (const [actual, expected] of [
+      [new Tags(['paid']), new Set(['paid'])],
+      [new Inventory([['sku', 1]]), new Map([['sku', 1]])],
+    ] as const) {
+      e2eExpect(actual).toEqual(expected);
+      e2eExpect({ collection: actual }).not.toStrictEqual({ collection: expected });
+    }
+  });
+
+  it('requires distinct matches for structurally equal Set entries and Map keys', () => {
+    const a = { sku: 'A' };
+    const copy = { ...a };
+    const missing = { sku: 'B' };
+    for (const [left, right] of [
+      [new Set([a, copy]), new Set([a, missing])],
+      [new Map([[a, 1], [copy, 1]]), new Map([[a, 1], [missing, 1]])],
+    ] as const) {
+      e2eExpect(left).not.toEqual(right);
+      e2eExpect(right).not.toEqual(left);
+      e2eExpect({ lines: left }).not.toMatchObject({ lines: right });
+      e2eExpect({ lines: left }).not.toStrictEqual({ lines: right });
+      e2eExpect(() => {
+        throw Object.assign(new Error('rejected'), { lines: left });
+      }).not.toThrow(e2eExpect.objectContaining({ lines: right }));
+    }
+  });
+
+  it('ignores an unrequested next getter when matching a Map value by subset', () => {
+    const row = {
+      id: 1,
+      get next(): never {
+        throw new Error('unexpected getter');
+      },
+    };
+    const rows = new Map([['row', row]]);
+    e2eExpect(rows).toMatchObject(new Map([['row', { id: 1 }]]));
+    e2eExpect(rows).not.toMatchObject(new Map([['row', { id: 2 }]]));
+  });
+
+  it('ignores a prototype next getter when comparing Set entries', () => {
+    class Row extends Order {
+      get next(): never {
+        throw new Error('unexpected getter');
+      }
+    }
+    e2eExpect(new Set([new Row(1)])).toEqual(new Set([new Row(1)]));
+    e2eExpect(new Set([new Row(1)])).not.toEqual(new Set([new Row(2)]));
+    class IterableRow extends Row {
+      [Symbol.iterator](): Iterator<number> {
+        return [this.id].values();
+      }
+    }
+    e2eExpect(new Set([new IterableRow(1)])).toEqual(new Set([new IterableRow(1)]));
+    e2eExpect(new Set([new Proxy(new IterableRow(1), {})])).toEqual(new Set([new Proxy(new IterableRow(1), {})]));
+  });
+
+  it('skips unrelated iterator methods when next is not callable', () => {
+    class Row extends Order {
+      [Symbol.iterator](): never { throw new Error('unexpected iterator'); }
+    }
+    const own = { id: 1, next: null, [Symbol.iterator](): never { throw new Error('unexpected iterator'); } };
+    Object.defineProperty(Row.prototype, 'next', { value: null });
+    for (const row of [own, new Row(1)]) {
+      e2eExpect(new Map([['row', row]])).toMatchObject(new Map([['row', { id: 1, next: null }]]));
+    }
+  });
+
+  it('matches requested fields on proxied collections whose iterators reject the proxy', () => {
+    for (const collection of [new Map(), new Set()]) {
+      const row = new Proxy(Object.assign(collection, { id: 1 }), {});
+      e2eExpect(new Set([row])).toMatchObject(new Set([{ id: 1 }]));
+      e2eExpect(new Set([row])).not.toMatchObject(new Set([{ id: 2 }]));
+    }
+    const bytes = new Map([['x', new Proxy(new Uint8Array([42]), {})]]);
+    e2eExpect(bytes).toMatchObject(new Map([['x', { 0: 42 }]]));
+    e2eExpect(bytes).not.toMatchObject(new Map([['x', { 0: 41 }]]));
+  });
+
+  it('leaves the iterator method of a proxy without next uncalled', () => {
+    let calls = 0;
+    const row = (id: number) => new Proxy({ id, [Symbol.iterator]() { calls += 1; return [id].values(); } }, {});
+    e2eExpect(new Map([['row', row(1)]])).toMatchObject(new Map([['row', { id: 1 }]]));
+    vexpect(calls).toBe(0);
+  });
+
+  it('surfaces a TypeError thrown by the iterator method of a proxied iterator', () => {
+    const next = () => ({ done: true, value: undefined });
+    const row = new Proxy({ id: 1, next, [Symbol.iterator](): never { throw new TypeError('broken iterator'); } }, {});
+    vexpect(() => e2eExpect(new Map([['row', row]])).toMatchObject(new Map([['row', { id: 1 }]]))).toThrow('broken iterator');
+  });
+
+  it('replays iterators that expose next through a proxy getter', () => {
+    const iterator = (id: number) => {
+      const items = [id].values();
+      return new Proxy({}, {
+        get(target, key, receiver) {
+          if (key === Symbol.iterator) return () => receiver;
+          if (key === 'next') return () => items.next();
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    };
+    e2eExpect(new Set([iterator(1), iterator(2)])).toEqual(new Set([iterator(2), iterator(1)]));
+  });
+
+  it('replays iterators whose next is only readable through a proxy, directly or by inheritance', () => {
+    const hidden = () => false;
+    const refused = (_target: object, key: PropertyKey) => {
+      if (key === 'next') throw new Error('unexpected membership check');
+      return false;
+    };
+    for (const has of [hidden, refused]) {
+      const iterator = (id: number) => {
+        const items = [id].values();
+        const get = (target: object, key: PropertyKey, receiver: unknown): unknown => {
+          if (key === Symbol.iterator) return () => receiver;
+          return key === 'next' ? () => items.next() : Reflect.get(target, key, receiver);
+        };
+        return new Proxy({}, { get, has });
+      };
+      const inherited = (id: number) => Object.create(iterator(id)) as object;
+      for (const entry of [iterator, inherited]) {
+        e2eExpect(new Set([entry(1), entry(2)])).toEqual(new Set([entry(2), entry(1)]));
+        e2eExpect(new Set([entry(1)])).not.toEqual(new Set([entry(2)]));
+      }
+    }
+  });
+
+  it('replays an iterator that returns its next method from a getter', () => {
+    class Items {
+      private readonly items: Iterator<number>;
+      constructor(id: number) { this.items = [id].values(); }
+      get next() { return () => this.items.next(); }
+      [Symbol.iterator]() { return this; }
+    }
+    e2eExpect(new Set([new Items(1), new Items(2)])).toEqual(new Set([new Items(2), new Items(1)]));
+    e2eExpect(new Set([new Items(1)])).not.toEqual(new Set([new Items(2)]));
+  });
+
+  it('matches a proxied row whose hidden next getter throws', () => {
+    const row = (id: number) => new Proxy({ id, [Symbol.iterator]: () => [id].values() }, {
+      get(target, key, receiver) {
+        if (key === 'next') throw new Error('unexpected getter');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    e2eExpect(new Map([['row', row(1)]])).toMatchObject(new Map([['row', { id: 1 }]]));
+    e2eExpect(new Map([['row', row(1)]])).not.toMatchObject(new Map([['row', { id: 2 }]]));
+  });
+
+  it('preserves shared iterator entries and reads an iterator the same on every comparison', () => {
+    const shared = [1, 2].values();
+    e2eExpect(new Set([shared, {}])).toEqual(new Set([shared, {}]));
+    e2eExpect(new Map<object, number>([[shared, 1], [{}, 2]])).toEqual(new Map<object, number>([[shared, 1], [{}, 2]]));
+    vexpect([...shared]).toEqual([1, 2]);
+    const key = {};
+    e2eExpect(new Map([[key, [1, 2].values()]])).not.toEqual(new Map([[key, [3, 4].values()]]));
+    const iterators = (...items: number[]): Set<unknown> => new Set(items.map((item) => [item].values()));
+    e2eExpect(iterators(1, 2, 3)).toEqual(iterators(3, 1, 2));
+    e2eExpect(iterators(1, 2)).not.toEqual(iterators(1, 3));
+    e2eExpect(new Set([{ rows: [1].values() }, { rows: [2].values() }])).toEqual(new Set([{ rows: [2].values() }, { rows: [1].values() }]));
+  });
+
+  it('reads an iterator entry to its end once, own properties and a self-reference included, and refuses an endless one', () => {
+    let closed = 0;
+    const rows = function* (first: unknown): Generator {
+      try {
+        yield first;
+        yield 2;
+      } finally {
+        closed += 1;
+      }
+    };
+    e2eExpect(new Set([rows(1)])).not.toEqual(new Set([rows(9)]));
+    vexpect(closed).toBe(2);
+    const tagged = (tag: string): object => Object.assign(rows(1), { tag });
+    e2eExpect(new Set([tagged('a')])).toEqual(new Set([tagged('a')]));
+    e2eExpect(new Set([tagged('a')])).not.toEqual(new Set([tagged('b')]));
+    const looped = (): object => {
+      const holder: { self?: object } = {};
+      holder.self = (function* () {
+        yield holder.self;
+      })();
+      return holder.self;
+    };
+    e2eExpect(new Set([looped()])).toEqual(new Set([looped()]));
+    const endless = function* (): Generator<number> {
+      for (;;) yield 1;
+    };
+    vexpect(thrownBy(() => e2eExpect(new Set([endless()])).toEqual(new Set([endless()]))).code).toBe('INVALID_ARGUMENT');
+  });
+
+  it('can move an earlier match to accommodate a more specific expectation', () => {
+    e2eExpect(new Set([{ id: 1 }, { id: 2 }])).toEqual(new Set([e2eExpect.any(Object), { id: 1 }]));
+    e2eExpect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']]))
+      .toEqual(new Map([[{ id: 1 }, 'b'], [{ id: 1 }, 'a']]));
+  });
+
+  it('compares entries that refer back to their collections', () => {
+    const left = new Set<unknown>();
+    const right = new Set<unknown>();
+    left.add({ parent: left });
+    right.add({ parent: right });
+    e2eExpect(left).toEqual(right);
+    right.clear();
+    right.add({ parent: new Set() });
+    e2eExpect(left).not.toEqual(right);
+  });
+});
 
 describe('toStrictEqual', () => {
   it('tells an undefined property, an array hole, and a class from what toEqual accepts', () => {
@@ -321,7 +535,14 @@ describe('toThrow', () => {
     );
   });
 
-  it('an asymmetric matcher is asked about the thrown value', () => {
+  it('an asymmetric matcher is asked about the thrown value, collection entries included', async () => {
+    const invalid = Object.assign(new Error('invalid form'), { fields: new Set(['email']), codes: new Map([['email', 'required']]) });
+    const submit = (): never => {
+      throw invalid;
+    };
+    e2eExpect(submit).toThrow(e2eExpect.objectContaining({ fields: new Set(['email']) }));
+    e2eExpect(submit).not.toThrow(e2eExpect.objectContaining({ fields: new Set(['name']) }));
+    await e2eExpect(Promise.reject(invalid)).rejects.not.toThrow(e2eExpect.objectContaining({ codes: new Map([['email', 'invalid']]) }));
     const coded = (): never => {
       throw Object.assign(new Error('no'), { code: 'E_DECLINED' });
     };
